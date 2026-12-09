@@ -1,0 +1,368 @@
+# gift_calc.py
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+import sqlite3
+import csv
+import os
+from datetime import datetime
+
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gifts.db")
+
+# Словарь с моделями
+GIFT_MODELS = {
+    "Скромный": ["Крафтовый пакет с ёлочкой"],
+    "Маленький": ["Крафтовая коробка с узорами"],
+    "Обычный": ["Голубая коробка со снежинками"],
+    "Большой": ["Светлая коробка с ёлочками"],
+    "Огромный": ["Красная коробка со звёздами"]
+}
+
+class GiftCalcApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("StalZone — Калькулятор подарков")
+        self.root.geometry("1150x750")
+
+        self.conn = sqlite3.connect(DB_PATH)
+        self._create_table()
+
+        self._build_ui()
+        self.refresh_all()
+
+    # ---------- БД ----------
+    def _create_table(self):
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS operations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dt TEXT NOT NULL,
+                category TEXT NOT NULL,
+                model TEXT NOT NULL,
+                op_type TEXT NOT NULL CHECK(op_type IN ('buy','sell')),
+                price REAL NOT NULL,
+                qty INTEGER NOT NULL
+            )
+        """)
+        self.conn.commit()
+
+    def add_operation(self, category, model, op_type, price, qty):
+        dt = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.conn.execute(
+            "INSERT INTO operations (dt, category, model, op_type, price, qty) VALUES (?,?,?,?,?,?)",
+            (dt, category, model, op_type, price, qty),
+        )
+        self.conn.commit()
+
+    def fetch_operations(self):
+        cur = self.conn.execute(
+            "SELECT id, dt, category, model, op_type, price, qty FROM operations ORDER BY id DESC"
+        )
+        return cur.fetchall()
+
+    def delete_operation(self, op_id):
+        self.conn.execute("DELETE FROM operations WHERE id=?", (op_id,))
+        self.conn.commit()
+
+    # ---------- UI ----------
+    def _build_ui(self):
+        # Верхняя панель ввода
+        input_frame = ttk.LabelFrame(self.root, text="Добавить операцию")
+        input_frame.pack(fill="x", padx=10, pady=5)
+
+        # Категория
+        ttk.Label(input_frame, text="Категория:").grid(row=0, column=0, padx=5, pady=5, sticky="e")
+        self.cat_var = tk.StringVar()
+        self.cat_combo = ttk.Combobox(input_frame, textvariable=self.cat_var, values=list(GIFT_MODELS.keys()), state="readonly", width=12)
+        self.cat_combo.grid(row=0, column=1, padx=5, pady=5)
+        self.cat_combo.bind("<<ComboboxSelected>>", self.on_category_change)
+
+        # Модель
+        ttk.Label(input_frame, text="Модель:").grid(row=0, column=2, padx=5, pady=5, sticky="e")
+        self.model_var = tk.StringVar()
+        self.model_combo = ttk.Combobox(input_frame, textvariable=self.model_var, state="readonly", width=22)
+        self.model_combo.grid(row=0, column=3, padx=5, pady=5)
+
+        # Тип операции
+        ttk.Label(input_frame, text="Тип:").grid(row=0, column=4, padx=5, pady=5, sticky="e")
+        self.op_var = tk.StringVar(value="buy")
+        ttk.Combobox(input_frame, textvariable=self.op_var, values=["buy", "sell"], state="readonly", width=8).grid(row=0, column=5, padx=5, pady=5)
+
+        # Цена
+        ttk.Label(input_frame, text="Цена за шт:").grid(row=0, column=6, padx=5, pady=5, sticky="e")
+        self.price_var = tk.StringVar()
+        ttk.Entry(input_frame, textvariable=self.price_var, width=12).grid(row=0, column=7, padx=5, pady=5)
+
+        # Кол-во
+        ttk.Label(input_frame, text="Кол-во:").grid(row=0, column=8, padx=5, pady=5, sticky="e")
+        self.qty_var = tk.StringVar(value="1")
+        ttk.Entry(input_frame, textvariable=self.qty_var, width=8).grid(row=0, column=9, padx=5, pady=5)
+
+        ttk.Button(input_frame, text="Добавить", command=self.on_add).grid(row=0, column=10, padx=10, pady=5)
+
+        # Вкладки
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True, padx=10, pady=5)
+
+        self.tab_history = ttk.Frame(self.notebook)
+        self.tab_stock = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_history, text="История операций")
+        self.notebook.add(self.tab_stock, text="Остатки")
+
+        self._build_history_tab()
+        self._build_stock_tab()
+
+        # Итоги
+        summary_frame = ttk.LabelFrame(self.root, text="Итоги")
+        summary_frame.pack(fill="x", padx=10, pady=10)
+
+        self.summary_text = tk.Text(summary_frame, height=7, wrap="word")
+        self.summary_text.pack(fill="x", padx=5, pady=5)
+
+    def on_category_change(self, event):
+        category = self.cat_var.get()
+        models = GIFT_MODELS.get(category, [])
+        self.model_combo['values'] = models
+        if models:
+            self.model_combo.current(0)
+        else:
+            self.model_var.set("")
+
+    def _build_history_tab(self):
+        columns = ("id", "dt", "category", "model", "op_type", "price", "qty", "total")
+        self.tree = ttk.Treeview(self.tab_history, columns=columns, show="headings", height=15)
+        headings = {
+            "id": "ID", "dt": "Дата", "category": "Категория", "model": "Модель",
+            "op_type": "Тип", "price": "Цена", "qty": "Кол-во", "total": "Сумма"
+        }
+        widths = {"id": 50, "dt": 140, "category": 100, "model": 180, "op_type": 70, "price": 90, "qty": 70, "total": 100}
+        for c in columns:
+            self.tree.heading(c, text=headings[c])
+            self.tree.column(c, width=widths[c], anchor="center")
+
+        scroll = ttk.Scrollbar(self.tab_history, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(fill="both", expand=True, side="left")
+        scroll.pack(side="right", fill="y")
+
+        btn_frame = ttk.Frame(self.tab_history)
+        btn_frame.pack(fill="x", padx=5, pady=5)
+        ttk.Button(btn_frame, text="Удалить выбранную", command=self.on_delete).pack(side="left", padx=5)
+        ttk.Button(btn_frame, text="Экспорт в CSV", command=self.on_export).pack(side="left", padx=5)
+        ttk.Button(btn_frame, text="Обновить", command=self.refresh_all).pack(side="left", padx=5)
+
+    def _build_stock_tab(self):
+        # Фильтр по категории
+        filter_frame = ttk.Frame(self.tab_stock)
+        filter_frame.pack(fill="x", padx=5, pady=5)
+        
+        ttk.Label(filter_frame, text="Фильтр по категории:").pack(side="left", padx=5)
+        self.filter_cat_var = tk.StringVar(value="Все")
+        filter_combo = ttk.Combobox(filter_frame, textvariable=self.filter_cat_var, values=["Все"] + list(GIFT_MODELS.keys()), state="readonly", width=15)
+        filter_combo.pack(side="left", padx=5)
+        filter_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_all())
+
+        # Таблица остатков
+        columns = ("category", "model", "bought", "sold", "left", "avg_buy", "avg_sell", "profit")
+        self.stock_tree = ttk.Treeview(self.tab_stock, columns=columns, show="headings", height=15)
+        headings = {
+            "category": "Категория", "model": "Модель", "bought": "Куплено", "sold": "Продано",
+            "left": "Остаток", "avg_buy": "Ср. цена покупки", "avg_sell": "Ср. цена продажи", "profit": "Прибыль"
+        }
+        widths = {"category": 100, "model": 180, "bought": 90, "sold": 90, "left": 90, "avg_buy": 130, "avg_sell": 130, "profit": 110}
+        for c in columns:
+            self.stock_tree.heading(c, text=headings[c])
+            self.stock_tree.column(c, width=widths[c], anchor="center")
+
+        scroll = ttk.Scrollbar(self.tab_stock, orient="vertical", command=self.stock_tree.yview)
+        self.stock_tree.configure(yscrollcommand=scroll.set)
+        self.stock_tree.pack(fill="both", expand=True, side="left")
+        scroll.pack(side="right", fill="y")
+
+        self.stock_info = tk.StringVar()
+        ttk.Label(self.tab_stock, textvariable=self.stock_info, font=("Segoe UI", 10, "bold")).pack(fill="x", padx=5, pady=5)
+
+    # ---------- Действия ----------
+    def on_add(self):
+        category = self.cat_var.get()
+        model = self.model_var.get()
+        op_type = self.op_var.get()
+        price_s = self.price_var.get().strip().replace(",", ".")
+        qty_s = self.qty_var.get().strip()
+
+        if not category or not model:
+            messagebox.showerror("Ошибка", "Выберите категорию и модель")
+            return
+        try:
+            price = float(price_s)
+            qty = int(qty_s)
+        except ValueError:
+            messagebox.showerror("Ошибка", "Цена должна быть числом, количество — целым")
+            return
+        if price <= 0 or qty <= 0:
+            messagebox.showerror("Ошибка", "Цена и количество должны быть больше нуля")
+            return
+
+        # Проверка на продажу больше остатка
+        if op_type == "sell":
+            rows = self.fetch_operations()
+            stock = {}
+            for r in rows:
+                _, _, cat, mod, typ, pr, q = r
+                key = (cat, mod)
+                if key not in stock:
+                    stock[key] = 0
+                if typ == "buy":
+                    stock[key] += q
+                else:
+                    stock[key] -= q
+            
+            available = stock.get((category, model), 0)
+            if qty > available:
+                ans = messagebox.askyesno("Внимание", f"На руках только {available} шт. этой модели.\nПродать {qty} шт. всё равно?")
+                if not ans:
+                    return
+
+        self.add_operation(category, model, op_type, price, qty)
+        self.price_var.set("")
+        self.qty_var.set("1")
+        self.refresh_all()
+
+    def on_delete(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        if not messagebox.askyesno("Подтверждение", "Удалить выбранные операции?"):
+            return
+        for item in sel:
+            op_id = int(self.tree.item(item, "values")[0])
+            self.delete_operation(op_id)
+        self.refresh_all()
+
+    def on_export(self):
+        path = filedialog.asksaveasfilename(
+            defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")],
+            initialfile="gifts_export.csv",
+        )
+        if not path:
+            return
+        rows = self.fetch_operations()
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.writer(f, delimiter=";")
+            writer.writerow(["ID", "Дата", "Категория", "Модель", "Тип", "Цена", "Кол-во", "Сумма"])
+            for r in rows:
+                op_id, dt, cat, mod, op_type, price, qty = r
+                writer.writerow([op_id, dt, cat, mod, op_type, price, qty, price * qty])
+        messagebox.showinfo("Готово", f"Экспортировано в:\n{path}")
+
+    def refresh_all(self):
+        rows = self.fetch_operations()
+
+        # История
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        for r in rows:
+            op_id, dt, cat, mod, op_type, price, qty = r
+            self.tree.insert(
+                "",
+                "end",
+                values=(op_id, dt, cat, mod, "Покупка" if op_type == "buy" else "Продажа", price, qty, price * qty),
+            )
+
+        # Остатки
+        self.refresh_stock(rows)
+        # Итоги
+        self.refresh_summary(rows)
+
+    def refresh_stock(self, rows):
+        for item in self.stock_tree.get_children():
+            self.stock_tree.delete(item)
+
+        by_item = {}  # (category, model) -> dict
+        total_left = 0
+        total_left_cost = 0.0
+
+        for r in rows:
+            _, _, cat, mod, op_type, price, qty = r
+            key = (cat, mod)
+            d = by_item.setdefault(key, {"bought": 0, "sold": 0, "buy_sum": 0.0, "sell_sum": 0.0})
+            if op_type == "buy":
+                d["bought"] += qty
+                d["buy_sum"] += price * qty
+            else:
+                d["sold"] += qty
+                d["sell_sum"] += price * qty
+
+        filter_cat = self.filter_cat_var.get()
+
+        for (cat, mod), d in sorted(by_item.items()):
+            if filter_cat != "Все" and cat != filter_cat:
+                continue
+                
+            left = d["bought"] - d["sold"]
+            avg_buy = (d["buy_sum"] / d["bought"]) if d["bought"] else 0.0
+            avg_sell = (d["sell_sum"] / d["sold"]) if d["sold"] else 0.0
+            profit = d["sell_sum"] - d["buy_sum"]
+
+            total_left += max(left, 0)
+            total_left_cost += max(left, 0) * avg_buy
+
+            self.stock_tree.insert(
+                "",
+                "end",
+                values=(
+                    cat,
+                    mod,
+                    d["bought"],
+                    d["sold"],
+                    left,
+                    f"{avg_buy:.2f}",
+                    f"{avg_sell:.2f}" if d["sold"] else "—",
+                    f"{profit:.2f}",
+                ),
+            )
+
+        self.stock_info.set(
+            f"Итого на руках: {total_left} шт. | Заморожено в остатках: {total_left_cost:.2f}"
+        )
+
+    def refresh_summary(self, rows):
+        total_buy = 0.0
+        total_sell = 0.0
+        buy_qty = 0
+        sell_qty = 0
+
+        for r in rows:
+            _, _, _, _, op_type, price, qty = r
+            if op_type == "buy":
+                total_buy += price * qty
+                buy_qty += qty
+            else:
+                total_sell += price * qty
+                sell_qty += qty
+
+        profit = total_sell - total_buy
+        avg_buy = (total_buy / buy_qty) if buy_qty else 0.0
+        avg_sell = (total_sell / sell_qty) if sell_qty else 0.0
+        left_qty = buy_qty - sell_qty
+
+        lines = [
+            f"Потрачено на покупку: {total_buy:.2f}  (шт: {buy_qty})",
+            f"Получено с продажи:   {total_sell:.2f}  (шт: {sell_qty})",
+            f"Средняя цена покупки:  {avg_buy:.2f}",
+            f"Средняя цена продажи:  {avg_sell:.2f}",
+            f"Чистая прибыль:        {profit:.2f}",
+            f"Осталось на руках:     {left_qty} шт.",
+        ]
+
+        self.summary_text.config(state="normal")
+        self.summary_text.delete("1.0", "end")
+        self.summary_text.insert("1.0", "\n".join(lines))
+        self.summary_text.config(state="disabled")
+
+def main():
+    root = tk.Tk()
+    app = GiftCalcApp(root)
+    root.mainloop()
+
+if __name__ == "__main__":
+    main()
